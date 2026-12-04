@@ -1,0 +1,47 @@
+# Runpod Serverless "Load balancer" image for MoneyPrinterTurbo.
+#
+# Serves the FastAPI app (main.py) instead of the Streamlit WebUI so Runpod's
+# health check can reach GET /ping. See docs/runpod.md for console settings.
+#
+#   docker build -f Dockerfile.runpod -t moneyprinterturbo-runpod .
+#   docker run --rm -p 8080:80 -e MPT_CONFIG__APP__OPENAI_API_KEY=... moneyprinterturbo-runpod
+FROM python:3.11-slim-trixie
+
+COPY --from=ghcr.io/astral-sh/uv:0.12.12 /uv /usr/local/bin/uv
+
+WORKDIR /MoneyPrinterTurbo
+RUN chmod 777 /MoneyPrinterTurbo
+
+ENV PYTHONPATH="/MoneyPrinterTurbo" \
+    PYTHONUNBUFFERED=1
+
+# Runpod builds outside China, so use the official Debian and PyPI indexes
+# directly (the main Dockerfile defaults to Chinese mirrors).
+RUN set -eu; \
+    attempt=1; \
+    until apt-get update && apt-get upgrade -y \
+        && apt-get install -y --no-install-recommends git ffmpeg; do \
+        if [ "$attempt" -ge 3 ]; then \
+            echo "Failed to install system dependencies" >&2; exit 1; \
+        fi; \
+        echo "Attempt $attempt failed, retrying in 5 seconds" >&2; \
+        attempt=$((attempt + 1)); sleep 5; \
+    done; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY requirements.txt requirements-security.txt ./
+RUN UV_HTTP_TIMEOUT=60 UV_HTTP_RETRIES=3 \
+    uv pip install --system --no-cache --overrides requirements-security.txt \
+        -r requirements.txt 'setuptools>=82.0.1' 'wheel>=0.46.2'
+
+COPY . .
+RUN chmod +x deploy/runpod/start.sh
+
+# Runpod load balancer defaults: PORT=80 and PORT_HEALTH=80, health path /ping.
+# https://docs.runpod.io/serverless/load-balancing/overview
+# Override both in the endpoint's environment variables if you change them.
+ENV PORT=80 \
+    PORT_HEALTH=80
+EXPOSE 80
+
+CMD ["/MoneyPrinterTurbo/deploy/runpod/start.sh"]
