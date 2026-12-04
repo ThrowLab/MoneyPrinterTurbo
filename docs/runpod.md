@@ -24,7 +24,7 @@ Runpod 문서([Load balancing endpoints](https://docs.runpod.io/serverless/load-
 
 ## Runpod 콘솔 설정
 
-1. **Serverless → New Endpoint → GitHub Repo**에서 `ThrowLab/MoneyPrinterTurbo`와 배포할 브랜치(`main`)를 고른다.
+1. **Serverless → New Endpoint → GitHub Repo**에서 `ThrowLab/MoneyPrinterTurbo`와 배포할 브랜치(`main`)를 고른다. 이후 코드 업데이트는 push만으로 반영되지 않고 GitHub Release를 만들어야 한다([업데이트 배포하기](#업데이트-배포하기) 참고).
 2. 빌드 설정
    - **Dockerfile Path**: `/Dockerfile.runpod`
    - **Build Context**: `/` (저장소 루트, 기본값)
@@ -34,6 +34,7 @@ Runpod 문서([Load balancing endpoints](https://docs.runpod.io/serverless/load-
    - **Health check endpoint**: `/ping` (비워 두어도 `/ping`)
    - GPU가 필요 없다. CPU 워커로 충분하다(FFmpeg와 원격 API로 동작). 로컬 Whisper 자막(`subtitle_provider = "whisper"`)을 쓸 때만 리소스를 넉넉히 잡는다.
 4. **Environment Variables**에 아래 변수를 넣는다. 키 값은 직접 적지 말고 Runpod **Secrets**에 만든 뒤 `{{ RUNPOD_SECRET_<이름> }}` 형식으로 참조한다.
+   - 이 참조 문법은 [Secrets 문서](https://docs.runpod.io/pods/templates/secrets)에 Pod 템플릿 기준으로 나와 있다. Serverless 엔드포인트에서도 같은 문법을 쓰는 것으로 보지만, [Serverless 환경변수 문서](https://docs.runpod.io/serverless/development/environment-variables)에는 "Secrets는 콘솔에서 런타임 변수로만 설정한다"는 설명만 있고 문법은 명시돼 있지 않다(추측). 처음 배포한 뒤 워커 로그의 `[runpod-config] ... keys from MPT_CONFIG__*:` 줄과 실제 API 호출로 키가 들어갔는지 확인한다.
 
 배포 후 확인:
 
@@ -104,6 +105,70 @@ API 문서는 `https://<ENDPOINT_ID>.api.runpod.ai/docs`에 있다.
 | `HEALTH_CHECK_PATH` | `/ping` | 사이드카가 답할 경로(`PORT_HEALTH`가 다를 때만) |
 | `MPT_STORAGE_DIR` | 없음 | 설정하면 `storage/`를 이 경로로 연결한다. 예: 네트워크 볼륨을 붙이고 `/runpod-volume/mpt-storage` |
 | `CORS_ALLOWED_ORIGINS` | 없음 | 브라우저에서 직접 호출할 때 허용할 Origin(기존 동작과 같음) |
+
+## 모델·LLM 바꾸기 (다시 빌드하지 않음)
+
+모델, LLM 공급자, API 키는 모두 컨테이너가 **시작될 때** 환경변수로 만드는 `config.toml`에 들어간다. 그래서 바꿀 때 이미지를 다시 빌드할 필요가 없다. 엔드포인트 환경변수만 고치고 워커를 새로 띄우면 된다.
+
+1. 새 키가 필요하면 먼저 Runpod **Secrets**에 만든다(예: `deepseek_api_key`). 키 값을 환경변수 칸에 직접 적지 않는다.
+2. 엔드포인트의 점 세 개 메뉴 → **Edit Endpoint** → **Environment Variables**에서 값을 고친다. 예: OpenAI에서 DeepSeek으로 바꿀 때
+
+   | 환경변수 | 값 |
+   | --- | --- |
+   | `MPT_CONFIG__APP__LLM_PROVIDER` | `deepseek` |
+   | `MPT_CONFIG__APP__DEEPSEEK_API_KEY` | `{{ RUNPOD_SECRET_deepseek_api_key }}` |
+   | `MPT_CONFIG__APP__DEEPSEEK_MODEL_NAME` | 쓸 모델 이름(비우면 앱 기본 모델) |
+   | `MPT_CONFIG__APP__DEEPSEEK_BASE_URL` | 필요할 때만(비우면 기본 주소) |
+
+   같은 공급자 안에서 모델만 바꿀 때는 `MPT_CONFIG__APP__<PROVIDER>_MODEL_NAME` 하나만 고치면 된다. 공급자 이름과 키 이름은 [`config.example.toml`](../config.example.toml)의 `llm_provider` 주석과 `<provider>_api_key` / `<provider>_model_name` 항목을 따른다. 영상 소스(`MPT_CONFIG__APP__VIDEO_SOURCE`)나 TTS 키(`MPT_CONFIG__<SECTION>__API_KEY`)도 같은 방법으로 바꾼다.
+3. **Save Endpoint**로 저장한다([엔드포인트 편집 문서](https://docs.runpod.io/serverless/endpoints/overview#edit-an-endpoint)).
+4. 워커를 새로 띄운다. `config.toml`은 시작할 때 한 번만 만들어지므로 **이미 떠 있는 워커는 이전 설정으로 계속 동작한다.** 저장 뒤 새로 시작되는 워커만 새 값을 읽는다.
+   - Runpod 문서는 저장 후 기존 워커가 언제 교체되는지 설명하지 않는다. "GPU 종류나 워커 수 변경은 활성 워커를 재시작해야 할 수 있다"는 말만 있다. Runpod가 저장 뒤 워커를 자동으로 교체할 수도 있지만 확인하지 못했다(추측).
+   - 확실하게 바꾸려면 진행 중인 영상 작업이 없을 때 워커를 내렸다 올린다. 엔드포인트의 **Workers** 탭에서 실행 중인 워커를 종료하거나, **Max Workers**(와 Active Workers)를 `0`으로 저장해 워커가 모두 내려간 것을 확인한 뒤 원래 값(예: `1`)으로 되돌린다. 워커 수를 0으로 내렸다 올리는 방법은 문서에 나온 절차가 아니라 일반적인 스케일 동작에 기댄 방법이다(추측).
+   - 워커를 내리면 그 워커에서 만들던 영상과 메모리에 있던 작업 상태가 사라진다. `MPT_STORAGE_DIR`로 네트워크 볼륨을 쓰지 않으면 결과 파일도 사라진다.
+5. 새 워커 로그에서 `[runpod-config] wrote ... keys from MPT_CONFIG__*: app.deepseek_api_key, app.llm_provider, ...`처럼 **키 이름**이 바뀌었는지 확인한다(값은 로그에 나오지 않는다). 그다음 `POST /api/v1/scripts` 같은 가벼운 호출로 새 모델이 응답하는지 본다.
+
+## 업데이트 배포하기
+
+### GitHub 연동으로 다시 빌드하기
+
+[GitHub 연동 문서](https://docs.runpod.io/serverless/workers/github-integration)에 따르면 **브랜치에 push하는 것만으로는 다시 빌드·배포되지 않는다.** 문서 원문: "When you make changes to your GitHub repository, they won't automatically be pushed to your endpoint. To trigger an update for the workers on your endpoint, create a new release for the GitHub repository."
+
+절차:
+
+1. 변경을 `main`(엔드포인트를 만들 때 고른 브랜치)에 병합한다.
+2. `ThrowLab/MoneyPrinterTurbo`에서 **GitHub Release**를 만든다. 예:
+
+   ```bash
+   gh release create v1.3.11-runpod.1 --repo ThrowLab/MoneyPrinterTurbo --target main \
+     --title "Runpod 배포 v1.3.11-runpod.1" --notes "Runpod 엔드포인트 업데이트"
+   ```
+
+   태그 이름은 자유다. 위 이름은 예시일 뿐이다. 문서는 Release가 업데이트를 일으킨다고만 하고, 어느 커밋을 빌드하는지(Release 태그인지, 고른 브랜치의 최신 커밋인지)는 명시하지 않는다. 혼란을 피하려면 `--target`을 배포 브랜치로 두고, 병합 직후 Release를 만든다(추측).
+3. 엔드포인트의 **Builds** 탭에서 빌드 진행을 확인한다. 빌드가 끝나면 워커가 새 이미지로 바뀐다.
+4. 문제가 생기면 **Builds** 탭의 롤백으로 이전 빌드로 되돌릴 수 있다. 문서상 콘솔에서 직접 "다시 빌드" 버튼은 찾지 못했고, 새 빌드는 Release로만 시작된다.
+
+문서에 나온 빌드 제한: `docker build` 단계 30분, 전체 빌드 160분, 이미지 80GB, 빌드 중 GPU 사용 불가, 비공개 베이스 이미지 불가. 이 이미지는 로컬에서 약 1~2분, 크기 약 3GB였다.
+
+스테이징이 필요하면 문서대로 **Clone Endpoint**로 엔드포인트를 복제하고 다른 브랜치를 고른다.
+
+### 직접 빌드한 이미지로 배포하기 (대안)
+
+Release를 거치지 않고 이미지를 직접 올릴 수도 있다([Deploy 문서](https://docs.runpod.io/serverless/workers/deploy)).
+
+```bash
+docker build --platform linux/amd64 -f Dockerfile.runpod -t <레지스트리>/moneyprinterturbo-runpod:<버전> .
+docker push <레지스트리>/moneyprinterturbo-runpod:<버전>
+```
+
+- 새 엔드포인트는 **Import from Docker Registry**에서 **Container Image**에 이미지 주소를 넣고 Endpoint Type을 `Load Balancer`로 고른다. 포트·상태 확인·환경변수 설정은 위와 같다.
+- 이미 있는 엔드포인트라면 **Edit Endpoint**에서 이미지 태그를 새 버전으로 바꾸고 저장한다. 편집 화면에서 이미지를 바꾸는 절차는 문서에 따로 나와 있지 않다(추측).
+- 태그는 `:latest` 대신 버전이나 커밋 SHA를 쓴다. 문서에 따르면 Runpod가 이미지를 캐시하므로 같은 `:latest`를 다시 push해도 워커가 이전 이미지를 계속 쓸 수 있다.
+- 비공개 레지스트리라면 콘솔에서 레지스트리 인증 정보를 등록해야 한다(문서에서 절차는 확인하지 못함).
+
+### `Dockerfile.runpod`을 고쳐야 하는 경우
+
+앱 코드나 `requirements.txt`만 바뀌면 고칠 필요가 없다. 시스템 패키지(`apt-get install` 목록), 파이썬 버전(`FROM python:3.11-slim-trixie`), 시작 명령(`deploy/runpod/start.sh`)이나 기본 포트를 바꿀 때만 이 파일을 고치고, 위 절차대로 Release를 만들거나 이미지를 다시 올린다.
 
 ## 운영 시 주의
 
